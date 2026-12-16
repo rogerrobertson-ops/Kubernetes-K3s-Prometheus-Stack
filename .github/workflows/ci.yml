@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint and validate manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: yamllint
+        run: pip install --quiet yamllint && yamllint .
+
+      - name: shellcheck
+        run: shellcheck -x scripts/*.sh
+
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+
+      - name: Validate manifests against Kubernetes and CRD schemas
+        run: |
+          kubectl kustomize manifests/demo-app > /tmp/demo-app.yaml
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            /tmp/demo-app.yaml dashboards/*.yaml
+
+      - name: Render the chart with these values
+        run: |
+          source versions.env
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
+          echo "Latest chart versions:"; helm search repo prometheus-community/kube-prometheus-stack --versions | head -4
+          version_args=(); [[ -n "$KPS_CHART_VERSION" ]] && version_args=(--version "$KPS_CHART_VERSION")
+          for profile in "" "-f helm/values-k3d.yaml"; do
+            # shellcheck disable=SC2086
+            helm template kps prometheus-community/kube-prometheus-stack --namespace monitoring \
+              "${version_args[@]}" -f helm/kube-prometheus-stack-values.yaml $profile > /tmp/rendered.yaml
+            echo "rendered $(grep -c '^kind:' /tmp/rendered.yaml) objects ${profile:+(k3d)}"
+          done
+
+  e2e:
+    name: K3s cluster end to end
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install k3d
+        run: curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | bash
+
+      - name: Create K3s cluster (1 server, 2 agents)
+        run: ./scripts/create-local-cluster.sh
+
+      - name: Install monitoring, demo app and dashboards
+        run: PROFILE=k3d ./scripts/install-monitoring.sh
+
+      - name: Verify end to end
+        run: ./scripts/verify.sh
+
+      - name: Versions under test
+        if: always()
+        run: |
+          k3d version
+          kubectl version
+          helm list -n monitoring
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60
+          kubectl -n monitoring logs -l app.kubernetes.io/name=prometheus -c prometheus --tail=60 || true
+          kubectl -n demo describe pods | tail -80

@@ -1,0 +1,48 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: demo-app
+  namespace: demo
+  labels:
+    app.kubernetes.io/name: demo-app
+spec:
+  groups:
+    - name: demo-app.recording
+      rules:
+        # Pre-computed series the dashboard reads, cheaper than re-running rate() each refresh
+        - record: job_code:http_requests:rate5m
+          expr: sum by (job, code) (rate(http_requests_total{job="demo-app"}[5m]))
+        - record: job:http_requests_errors:ratio_rate5m
+          expr: |
+            sum by (job) (rate(http_requests_total{job="demo-app", code=~"5.."}[5m]))
+            /
+            sum by (job) (rate(http_requests_total{job="demo-app"}[5m]))
+
+    - name: demo-app.alerts
+      rules:
+        - alert: DemoAppDown
+          expr: absent(up{job="demo-app"} == 1)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Demo app is down
+            description: Prometheus has not scraped any healthy demo-app instance for 2 minutes.
+
+        - alert: DemoAppDegraded
+          expr: sum(up{job="demo-app"}) < 2
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Demo app is running with fewer replicas than expected
+            description: "Only {{ $value }} of 2 demo-app instances are up."
+
+        - alert: DemoAppHighErrorRate
+          expr: job:http_requests_errors:ratio_rate5m{job="demo-app"} > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Demo app 5xx error rate above 5%
+            description: "{{ $value | humanizePercentage }} of demo-app requests are failing with 5xx."
