@@ -1,0 +1,28 @@
+# /etc/rancher/k3s/config.yaml: K3s server settings for a real host (VM, bare metal, Raspberry Pi).
+# Installed by scripts/install-k3s.sh. Follows the K3s CIS hardening guide where it applies
+# to a small cluster.
+
+# kubeconfig readable by root only (the default is world-readable 0644)
+write-kubeconfig-mode: "0600"
+
+# Encrypt Secrets at rest in the datastore
+secrets-encryption: true
+
+# Refuse to start if kernel parameters differ from what the kubelet expects
+# (scripts/install-k3s.sh sets them in /etc/sysctl.d/90-kubelet.conf)
+protect-kernel-defaults: true
+
+kube-apiserver-arg:
+  # API audit log: who did what, when
+  - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+  - "audit-policy-file=/var/lib/rancher/k3s/server/audit-policy.yaml"
+  - "audit-log-maxage=30"
+  - "audit-log-maxbackup=10"
+  - "audit-log-maxsize=100"
+
+kubelet-arg:
+  # Don't let the kubelet's read-only, unauthenticated port listen
+  - "read-only-port=0"
+  # Reclaim space before the node fills up
+  - "image-gc-high-threshold=80"
+  - "image-gc-low-threshold=60"
